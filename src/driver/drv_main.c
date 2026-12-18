@@ -54,6 +54,22 @@ void GirierMCU_RunEverySecond();
 
 // startDriver BL0937
 static driver_t g_drivers[] = {
+
+
+#if ENABLE_DRIVER_UC8179
+//drvdetail:{"name":"UC8179","title":"UC8179 E-Paper","descr":"SwitchBot UC8179 E-Ink driver","requires":""}
+{
+    "UC8179",        // Driver Name
+    DRV_UC8179_Init, // Init
+    NULL,            // onEverySecond
+    NULL,            // appendInformationToHTTPIndexPage
+    NULL,            // runQuickTick
+    NULL,            // stopFunction
+    NULL,            // onChannelChanged
+    NULL,            // onHassDiscovery
+    false,           // loaded
+},
+#endif
 #if ENABLE_DRIVER_TUYAMCU
 	//drvdetail:{"name":"TuyaMCU",
 	//drvdetail:"title":"TODO",
