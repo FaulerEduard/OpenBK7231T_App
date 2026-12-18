@@ -298,6 +298,9 @@ bool XiaomiCompact4_ShouldSkipGenericHassDiscovery(int ch);
 bool XiaomiCompact4_ShouldUseCompactIndexLabels(int ch);
 #if ENABLE_HA_DISCOVERY
 void XiaomiCompact4_OnHassDiscovery(const char *topic);
+
+void DRV_UC8179_Init(void);
+
 #endif
 
 void UART_TCP_Init(void);
