@@ -904,4 +904,7 @@
 
 
 // closing OBK_CONFIG_H
+
+#define ENABLE_DRIVER_UC8179 1
+#define ENABLE_DRIVER_SHT3X 1
 #endif
