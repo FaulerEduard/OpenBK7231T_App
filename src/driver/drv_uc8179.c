@@ -169,3 +169,4 @@ void DRV_UC8179_Init(void) {
 
     ADDLOG_INFO(LOG_FEATURE_DRV, "SwitchBot UC8179 Treiber bereit (Ladefunktion aktiviert).");
 }
+#endif
