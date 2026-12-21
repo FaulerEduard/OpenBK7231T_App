@@ -22,14 +22,20 @@
 static int disp_w = 800;
 static int disp_h = 480;
 
-// Software-SPI Byte senden (mit sauberem Takt-Timing für 320 MHz BK7236)
+// Schnelles, präzises Software-SPI ohne OS-Overhead (ca. 3-4 MHz)
+static inline void spi_tiny_delay(void) {
+    for (volatile int d = 0; d < 12; d++) {
+        __asm__ volatile ("nop");
+    }
+}
+
 static void uc8179_spi_write(uint8_t data) {
     for (int i = 0; i < 8; i++) {
         HAL_PIN_SetOutputValue(SB_PIN_SCK, 0);
         HAL_PIN_SetOutputValue(SB_PIN_MOSI, (data & 0x80) ? 1 : 0);
-        usleep(1);
+        spi_tiny_delay();
         HAL_PIN_SetOutputValue(SB_PIN_SCK, 1);
-        usleep(1);
+        spi_tiny_delay();
         data <<= 1;
     }
     HAL_PIN_SetOutputValue(SB_PIN_SCK, 0);
@@ -57,50 +63,31 @@ static void uc8179_wait_busy(void) {
     }
 }
 
-// Exakte Sequenz der SwitchBot Stock-Firmware + Power/VCOM-Init
-static void sb_epaper_refresh(int fast_mode, int temp_c) {
+// Exakte Stock-Firmware Sequenz aus dem Hackaday-Reverse-Engineering
+static void sb_epaper_begin(void) {
     // 1. Panel-Stromversorgung einschalten & Hardware-Reset
     HAL_PIN_SetOutputValue(SB_PIN_PWR, 1);
-    rtos_delay_milliseconds(50);
+    rtos_delay_milliseconds(30);
 
     HAL_PIN_SetOutputValue(SB_PIN_RST, 1);
-    rtos_delay_milliseconds(20);
+    rtos_delay_milliseconds(10);
     HAL_PIN_SetOutputValue(SB_PIN_RST, 0);
     rtos_delay_milliseconds(10);
     HAL_PIN_SetOutputValue(SB_PIN_RST, 1);
-    rtos_delay_milliseconds(50);
+    rtos_delay_milliseconds(30);
     uc8179_wait_busy();
 
-    // 2. Power Setting (0x01) -> interne VGH/VGL-Booster aktivieren
-    uc8179_send_cmd(0x01);
-    uc8179_send_data(0x07);
-    uc8179_send_data(0x07);
-    uc8179_send_data(0x3F);
-    uc8179_send_data(0x3F);
-
-    // 3. Panel Setting: 0x00 für Werks-OTP-Waveforms
+    // 2. OTP Panel Setting (0x00 0x00) -> nutzt Werks-OTP für 800x480
     uc8179_send_cmd(0x00);
     uc8179_send_data(0x00);
-
-    // 4. Auflösung setzen (800 x 480)
-    uc8179_send_cmd(0x61);
-    uc8179_send_data((disp_w >> 8) & 0xFF);
-    uc8179_send_data(disp_w & 0xFF);
-    uc8179_send_data((disp_h >> 8) & 0xFF);
-    uc8179_send_data(disp_h & 0xFF);
-
-    // 5. VCOM & Data Interval (0x50)
-    uc8179_send_cmd(0x50);
-    uc8179_send_data(0x10);
-    uc8179_send_data(0x07);
 }
 
 static void sb_epaper_execute_and_sleep(int fast_mode, int temp_c) {
-    // 6. Cascade / OTP-Aktivierung (0xE0 0x02) direkt vor dem Refresh
+    // 3. Cascade / OTP-Aktivierung (0xE0 0x02)
     uc8179_send_cmd(0xE0);
     uc8179_send_data(0x02);
 
-    // 7. Temperatur setzen (0xE5) -> +0x40 aktiviert Fast-Refresh
+    // 4. Temperatur setzen (0xE5) -> +0x40 aktiviert 0,5s Fast-Refresh
     uint8_t temp_reg = (uint8_t)(temp_c & 0x3F);
     if (fast_mode) {
         temp_reg |= 0x40;
@@ -108,17 +95,17 @@ static void sb_epaper_execute_and_sleep(int fast_mode, int temp_c) {
     uc8179_send_cmd(0xE5);
     uc8179_send_data(temp_reg);
 
-    // 8. Auto-Sequenz: Power ON -> Refresh -> Power OFF (0x17 0xA5)
+    // 5. Auto-Sequenz: Power ON -> Refresh -> Power OFF (0x17 0xA5)
     uc8179_send_cmd(0x17);
     uc8179_send_data(0xA5);
-    rtos_delay_milliseconds(100);
+    rtos_delay_milliseconds(50);
     uc8179_wait_busy();
 
-    // 9. Panel-Stromversorgung abschalten
+    // 6. Panel-Stromversorgung wieder abschalten
     HAL_PIN_SetOutputValue(SB_PIN_PWR, 0);
 }
 
-// Konsolenbefehl: UC8179_Test [Muster: 0=Weiß, 1=Schwarz, 2=Halb/Halb] [FastMode: 0/1]
+// Konsolenbefehl: UC8179_Test [Muster: 0=Weiß, 1=Schwarz, 2=Oben Schwarz / Unten Weiß] [FastMode: 0/1]
 static commandResult_t CMD_UC8179_Test(const void *context, const char *cmd, const char *args, int cmdFlags) {
     int mode = 2;
     int fast = 0;
@@ -129,27 +116,29 @@ static commandResult_t CMD_UC8179_Test(const void *context, const char *cmd, con
 
     ADDLOG_INFO(LOG_FEATURE_DRV, "SB-UC8179: Starte Testbild (Muster=%d, Fast=%d)...", mode, fast);
 
-    sb_epaper_refresh(fast, 22);
+    sb_epaper_begin();
 
     int total_bytes = (disp_w * disp_h) / 8;
 
-    // Buffer 1: Alte Daten (0x10)
+    // Buffer 1: Alte Daten (0x10) -> 0x00 = Weiß
     uc8179_send_cmd(0x10);
     for (int i = 0; i < total_bytes; i++) {
-        uc8179_send_data(0xFF);
+        uc8179_send_data(0x00);
+        if ((i & 0xFFF) == 0) rtos_delay_milliseconds(1); // Watchdog freundlich füttern
     }
 
-    // Buffer 2: Neue Daten (0x13)
+    // Buffer 2: Neue Daten (0x13) -> 0x00 = Weiß, 0xFF = Schwarz
     uc8179_send_cmd(0x13);
     for (int i = 0; i < total_bytes; i++) {
-        uint8_t val = 0xFF;
+        uint8_t val = 0x00;
         if (mode == 1) {
-            val = 0x00;
+            val = 0xFF; // Komplett schwarz
         } else if (mode == 2) {
-            // Obere Hälfte schwarz (0x00), untere Hälfte weiß (0xFF)
-            val = (i < total_bytes / 2) ? 0x00 : 0xFF;
+            // Obere Hälfte schwarz (0xFF), untere Hälfte weiß (0x00)
+            val = (i < total_bytes / 2) ? 0xFF : 0x00;
         }
         uc8179_send_data(val);
+        if ((i & 0xFFF) == 0) rtos_delay_milliseconds(1);
     }
 
     sb_epaper_execute_and_sleep(fast, 22);
