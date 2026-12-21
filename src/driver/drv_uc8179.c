@@ -8,16 +8,16 @@
 #if ENABLE_DRIVER_UC8179
 
 // Exakte Pinbelegung der SwitchBot Weather Station (W8902500 / WeatherStation_MB_V06)
-#define SB_PIN_PWR      38  // Panel Power (HIGH = ON)
-#define SB_PIN_BUSY     31
-#define SB_PIN_RST      32
-#define SB_PIN_SCK      33
-#define SB_PIN_CS       34
-#define SB_PIN_MOSI     35
-#define SB_PIN_DC       36  // LOW = Command, HIGH = Data
+#define SB_PIN_PWR       38  // Panel Power (HIGH = ON)
+#define SB_PIN_BUSY      31
+#define SB_PIN_RST       32
+#define SB_PIN_SCK       33
+#define SB_PIN_CS        34
+#define SB_PIN_MOSI      35
+#define SB_PIN_DC        36  // LOW = Command, HIGH = Data
 
 #define SB_PIN_BACKLIGHT 19
-#define SB_PIN_CHG_EN    37 // Lade-Freigabe (HIGH = Laden erlaubt)
+#define SB_PIN_CHG_EN    37  // Lade-Freigabe (HIGH = Laden erlaubt)
 
 static int disp_w = 800;
 static int disp_h = 480;
@@ -57,49 +57,68 @@ static void uc8179_wait_busy(void) {
     }
 }
 
-// SwitchBot-spezifischer Refresh über OTP-Waveforms (verhindert Invertierung & 180°-Drehung)
+// Exakte Sequenz der SwitchBot Stock-Firmware + Power/VCOM-Init
 static void sb_epaper_refresh(int fast_mode, int temp_c) {
-    // 1. Panel-Stromversorgung einschalten & Reset ausführen
+    // 1. Panel-Stromversorgung einschalten & Hardware-Reset
     HAL_PIN_SetOutputValue(SB_PIN_PWR, 1);
-    rtos_delay_milliseconds(20);
+    rtos_delay_milliseconds(50);
 
     HAL_PIN_SetOutputValue(SB_PIN_RST, 1);
-    rtos_delay_milliseconds(10);
+    rtos_delay_milliseconds(20);
     HAL_PIN_SetOutputValue(SB_PIN_RST, 0);
     rtos_delay_milliseconds(10);
     HAL_PIN_SetOutputValue(SB_PIN_RST, 1);
-    rtos_delay_milliseconds(20);
+    rtos_delay_milliseconds(50);
     uc8179_wait_busy();
 
-    // 2. OTP Panel Setting (0x00)
-    uc8179_send_cmd(0x00);
-    uc8179_send_data(0x00); // Nutzt Werks-OTP-Waveforms (korrekte Ausrichtung)
+    // 2. Power Setting (0x01) -> interne VGH/VGL-Booster aktivieren
+    uc8179_send_cmd(0x01);
+    uc8179_send_data(0x07);
+    uc8179_send_data(0x07);
+    uc8179_send_data(0x3F);
+    uc8179_send_data(0x3F);
 
-    // 3. Cascade / OTP-Aktivierung (0xE0 0x02)
+    // 3. Panel Setting: 0x00 für Werks-OTP-Waveforms
+    uc8179_send_cmd(0x00);
+    uc8179_send_data(0x00);
+
+    // 4. Auflösung setzen (800 x 480)
+    uc8179_send_cmd(0x61);
+    uc8179_send_data((disp_w >> 8) & 0xFF);
+    uc8179_send_data(disp_w & 0xFF);
+    uc8179_send_data((disp_h >> 8) & 0xFF);
+    uc8179_send_data(disp_h & 0xFF);
+
+    // 5. VCOM & Data Interval (0x50)
+    uc8179_send_cmd(0x50);
+    uc8179_send_data(0x10);
+    uc8179_send_data(0x07);
+}
+
+static void sb_epaper_execute_and_sleep(int fast_mode, int temp_c) {
+    // 6. Cascade / OTP-Aktivierung (0xE0 0x02) direkt vor dem Refresh
     uc8179_send_cmd(0xE0);
     uc8179_send_data(0x02);
 
-    // 4. Temperatur setzen (0xE5) -> +0x40 aktiviert den 0,5s Fast-Refresh
+    // 7. Temperatur setzen (0xE5) -> +0x40 aktiviert Fast-Refresh
     uint8_t temp_reg = (uint8_t)(temp_c & 0x3F);
     if (fast_mode) {
         temp_reg |= 0x40;
     }
     uc8179_send_cmd(0xE5);
     uc8179_send_data(temp_reg);
-}
 
-static void sb_epaper_execute_and_sleep(void) {
-    // 5. Auto-Sequenz: Power ON -> Refresh -> Power OFF in einem Schritt (0x17 0xA5)
+    // 8. Auto-Sequenz: Power ON -> Refresh -> Power OFF (0x17 0xA5)
     uc8179_send_cmd(0x17);
     uc8179_send_data(0xA5);
-    rtos_delay_milliseconds(50);
+    rtos_delay_milliseconds(100);
     uc8179_wait_busy();
 
-    // 6. Panel-Stromversorgung wieder abschalten (spart Akku)
+    // 9. Panel-Stromversorgung abschalten
     HAL_PIN_SetOutputValue(SB_PIN_PWR, 0);
 }
 
-// Konsolenbefehl: UC8179_Test [Muster: 0=Weiß, 1=Schwarz, 2=Schachbrett] [FastMode: 0/1]
+// Konsolenbefehl: UC8179_Test [Muster: 0=Weiß, 1=Schwarz, 2=Halb/Halb] [FastMode: 0/1]
 static commandResult_t CMD_UC8179_Test(const void *context, const char *cmd, const char *args, int cmdFlags) {
     int mode = 2;
     int fast = 0;
@@ -110,26 +129,30 @@ static commandResult_t CMD_UC8179_Test(const void *context, const char *cmd, con
 
     ADDLOG_INFO(LOG_FEATURE_DRV, "SB-UC8179: Starte Testbild (Muster=%d, Fast=%d)...", mode, fast);
 
-    sb_epaper_refresh(fast, 22); // 22°C Standardwert (kann später per SHT40 übergeben werden)
+    sb_epaper_refresh(fast, 22);
 
     int total_bytes = (disp_w * disp_h) / 8;
 
     // Buffer 1: Alte Daten (0x10)
     uc8179_send_cmd(0x10);
     for (int i = 0; i < total_bytes; i++) {
-        uc8179_send_data(0x00);
+        uc8179_send_data(0xFF);
     }
 
     // Buffer 2: Neue Daten (0x13)
     uc8179_send_cmd(0x13);
     for (int i = 0; i < total_bytes; i++) {
-        uint8_t val = 0x00;
-        if (mode == 1) val = 0xFF;
-        else if (mode == 2) val = ((i / 100) % 2 == 0) ? 0xAA : 0x55;
+        uint8_t val = 0xFF;
+        if (mode == 1) {
+            val = 0x00;
+        } else if (mode == 2) {
+            // Obere Hälfte schwarz (0x00), untere Hälfte weiß (0xFF)
+            val = (i < total_bytes / 2) ? 0x00 : 0xFF;
+        }
         uc8179_send_data(val);
     }
 
-    sb_epaper_execute_and_sleep();
+    sb_epaper_execute_and_sleep(fast, 22);
     ADDLOG_INFO(LOG_FEATURE_DRV, "SB-UC8179: Refresh beendet & Panel schlafen gelegt.");
 
     return CMD_RES_OK;
@@ -171,4 +194,5 @@ void DRV_UC8179_Init(void) {
 
     ADDLOG_INFO(LOG_FEATURE_DRV, "SwitchBot UC8179 Treiber bereit (Ladefunktion aktiviert).");
 }
+
 #endif
