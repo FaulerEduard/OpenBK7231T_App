@@ -2042,3 +2042,5 @@ bool DRV_IsSensor() {
 	return false;
 #endif
 }
+
+#include "drv_uc8179.c"
