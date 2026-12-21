@@ -104,6 +104,13 @@ static void sb_epaper_execute_and_sleep(int fast_mode, int temp_c) {
     HAL_PIN_SetOutputValue(SB_PIN_PWR, 0);
 }
 
+static inline uint8_t reverse_bits(uint8_t b) {
+    b = (b & 0xF0) >> 4 | (b & 0x0F) << 4;
+    b = (b & 0xCC) >> 2 | (b & 0x33) << 2;
+    b = (b & 0xAA) >> 1 | (b & 0x55) << 1;
+    return b;
+}
+
 // Kompletten 48KB Buffer aufs Display schreiben
 static void sb_epaper_draw_buffer(const uint8_t *new_buf, int fast_mode, int flip_vertical) {
     int total_bytes = (disp_w * disp_h) / 8; // 48.000 Bytes
@@ -118,13 +125,14 @@ static void sb_epaper_draw_buffer(const uint8_t *new_buf, int fast_mode, int fli
         if ((i & 0xFFF) == 0) rtos_delay_milliseconds(1);
     }
 
-    // Buffer 2: Neues Bild (0x13) -> 0xFF = Weiß, 0x00 = Schwarz
+    // Buffer 2: Neues Bild (0x13) -> horizontal korrekt ausgerichtet
     uc8179_send_cmd(0x13);
     for (int y = 0; y < disp_h; y++) {
         int src_y = flip_vertical ? (disp_h - 1 - y) : y;
         const uint8_t *row_ptr = new_buf + (src_y * row_bytes);
         for (int x = 0; x < row_bytes; x++) {
-            uc8179_send_data(row_ptr[x]);
+            uint8_t val = reverse_bits(row_ptr[row_bytes - 1 - x]);
+            uc8179_send_data(val);
         }
         if ((y & 0x1F) == 0) rtos_delay_milliseconds(1);
     }
