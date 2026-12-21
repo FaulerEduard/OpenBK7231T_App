@@ -22,13 +22,15 @@
 static int disp_w = 800;
 static int disp_h = 480;
 
-// Software-SPI Byte senden
+// Software-SPI Byte senden (mit sauberem Takt-Timing für 320 MHz BK7236)
 static void uc8179_spi_write(uint8_t data) {
     for (int i = 0; i < 8; i++) {
         HAL_PIN_SetOutputValue(SB_PIN_SCK, 0);
         HAL_PIN_SetOutputValue(SB_PIN_MOSI, (data & 0x80) ? 1 : 0);
-        data <<= 1;
+        usleep(1);
         HAL_PIN_SetOutputValue(SB_PIN_SCK, 1);
+        usleep(1);
+        data <<= 1;
     }
     HAL_PIN_SetOutputValue(SB_PIN_SCK, 0);
 }
